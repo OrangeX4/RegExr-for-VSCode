@@ -1,0 +1,85 @@
+name: Verify and publish VS Code extension
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Exact package.json version"
+        type: string
+        required: true
+      publish:
+        description: "Upload to Marketplace (unchecked verifies and packages only)"
+        type: boolean
+        default: false
+      confirm_license_review:
+        description: "Confirm bundled RegExr source and licensing review is complete before uploading"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate exact identity, version and upload gate
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+          SHOULD_PUBLISH: ${{ inputs.publish }}
+          LICENSE_REVIEW: ${{ inputs.confirm_license_review }}
+        run: |
+          node <<'JS'
+          const p = require('./package.json')
+          if (p.publisher !== 'OrangeX4' || p.name !== 'regexr-vscode') throw Error('Unexpected extension ID')
+          if (!/^\d+\.\d+\.\d+$/.test(p.version)) throw Error('Invalid version')
+          if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && p.version !== process.env.EXPECTED_VERSION) throw Error('Version mismatch')
+          if (process.env.SHOULD_PUBLISH === 'true' && process.env.LICENSE_REVIEW !== 'true') throw Error('Bundled source/license review required before publishing')
+          JS
+      - run: yarn install --frozen-lockfile --non-interactive --registry https://registry.npmjs.org
+      - run: xvfb-run -a yarn test
+      - name: Build VSIX
+        run: |
+          mkdir -p dist
+          npx --yes @vscode/vsce@4.1.1 package --yarn --out dist/regexr-vscode.vsix
+      - name: Inspect and checksum VSIX
+        run: |
+          python3 - <<'PY'
+          import json, zipfile
+          p = json.load(open("package.json"))
+          with zipfile.ZipFile("dist/regexr-vscode.vsix") as z:
+              m = json.loads(z.read("extension/package.json"))
+              assert (m["publisher"], m["name"], m["version"]) == (p["publisher"], p["name"], p["version"])
+              assert "extension/LICENSE.txt" in z.namelist()
+              assert {"extension/extension.js", "extension/deploy/index.html", "extension/deploy/regexr.js", "extension/deploy/regexr.css"}.issubset(z.namelist())
+          PY
+          (cd dist && sha256sum regexr-vscode.vsix > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: regexr-vscode-vsix
+          path: dist/
+          if-no-files-found: error
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish && inputs.confirm_license_review
+    needs: build
+    runs-on: ubuntu-latest
+    environment: marketplace
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          name: regexr-vscode-vsix
+          path: dist/
+      - run: cd dist && sha256sum -c SHA256SUMS
+      - run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath dist/regexr-vscode.vsix

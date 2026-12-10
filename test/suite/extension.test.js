@@ -8,7 +8,14 @@ const vscode = require('vscode');
 suite('Extension Test Suite', () => {
 	vscode.window.showInformationMessage('Start all tests.');
 
-	test('Sample test', () => {
+	test('RegExr command is registered when the extension activates', async () => {
+        const extension = vscode.extensions.getExtension('OrangeX4.regexr-vscode');
+        assert.ok(extension, 'RegExr extension must be discoverable');
+        await extension.activate();
+        assert.ok((await vscode.commands.getCommands(true)).includes('regexr-vscode.regexr'));
+    });
+
+    test('Sample test', () => {
 		assert.equal(-1, [1, 2, 3].indexOf(5));
 		assert.equal(-1, [1, 2, 3].indexOf(0));
 	});
